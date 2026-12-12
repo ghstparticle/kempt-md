@@ -1,0 +1,67 @@
+# Registry for model-scoped instructions in CLAUDE.md, AGENTS.md and MEMORY.md.
+# kempt.py fails CI when a rule outlives the model it was written for.
+schema_version: 1
+updated_at: 2026-12-12
+
+# Models each harness runs today. Retire a model by deleting it here;
+# every rule scoped to it then fails until you delete the rule too.
+active_models:
+  claude: [claude-opus-5-5]
+  codex: [gpt-6.1-sol, gpt-6.3-astra]
+
+# Rendered as "- <line>" between the shared-invariants markers.
+# CLAUDE.md and AGENTS.md must carry this block byte for byte.
+shared_invariants:
+  - "Run `make test` before saying a change is done. Paste the summary line."
+  - "Never edit a file under `migrations/` that is already applied. Add a new one."
+  - "Handlers in `internal/http/` parse and respond. Business rules live in `internal/orders/`."
+  - "Secrets come from the environment. Never write a key, token or password to a file."
+  - "Keep pull requests under 400 changed lines. Split larger work."
+
+model_rules:
+  - id: opus-5-5-no-speculative-subagents
+    file: CLAUDE.md
+    model_id: claude-opus-5-5
+    added_at: 2026-11-20
+    review_after: 2027-03-01
+    evidence: "acme-api session 2026-11-19: 14 subagents spawned for a 3-file rename"
+    delete_when: "Two releases pass with no over-delegation on the rename eval"
+
+  - id: opus-5-5-read-before-migrate
+    file: CLAUDE.md
+    model_id: claude-opus-5-5
+    added_at: 2026-12-02
+    review_after: 2027-04-01
+    evidence: "acme-api PR 412: migration written against a stale schema guess"
+    delete_when: "Migration eval passes without the reminder"
+
+  - id: astra-full-test-run
+    file: AGENTS.md
+    model_id: gpt-6.3-astra
+    added_at: 2026-12-05
+    review_after: 2027-03-15
+    evidence: "acme-api PR 418: declared done after unit tests, integration suite red"
+    delete_when: "Astra runs the full suite unprompted on 10 of 10 eval tasks"
+
+  - id: sol-no-silent-retry
+    file: AGENTS.md
+    model_id: gpt-6.1-sol
+    added_at: 2026-10-14
+    review_after: 2027-02-01
+    evidence: "acme-api PR 377: wrapped a flaky call in a retry loop instead of reporting it"
+    delete_when: "Sol is retired or the flaky-test eval stops showing silent retries"
+
+memory_rules:
+  file: MEMORY.md
+  max_lines: 200
+  entries:
+    - id: staging-db-reset-window
+      added_at: 2026-11-28
+      review_after: 2027-02-15
+      delete_when: "Staging moves to per-branch databases"
+
+    - id: opus-5-5-sqlc-regenerate
+      model_id: claude-opus-5-5
+      added_at: 2026-12-08
+      review_after: 2027-03-01
+      delete_when: "Model stops hand-editing files under internal/db/gen/"
