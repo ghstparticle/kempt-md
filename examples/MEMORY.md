@@ -3,7 +3,7 @@
 Facts the agent learned while working in acme-api. One line each, newest
 first. Durable facts stay until they stop being true. Anything tied to a
 model or a temporary condition sits in a memory-rule block with an entry in
-`kempt.yaml`, so CI flags it when it expires.
+`model-rules.yaml`, so CI flags it when it expires.
 
 ## Durable
 

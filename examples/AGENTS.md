@@ -36,7 +36,7 @@ Go HTTP API for the Acme order service. Postgres 16, shipped as one container.
 ## Model-scoped workarounds
 
 These exist because of one model's habits. Each has an entry in
-`kempt.yaml` with a review date and a deletion condition.
+`model-rules.yaml` with a review date and a deletion condition.
 
 <!-- model-rule: astra-full-test-run -->
 - Run `make test`, not a single package. A green unit run is not done while

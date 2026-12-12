@@ -20,11 +20,11 @@ class Repo:
 
     def __init__(self):
         self.dir = Path(tempfile.mkdtemp())
-        shutil.copy(HERE / "kempt.yaml", self.dir / "kempt.yaml")
+        shutil.copy(HERE / "model-rules.yaml", self.dir / "model-rules.yaml")
         shutil.copytree(HERE / "examples", self.dir / "examples")
 
     def path(self, name):
-        return self.dir / ("kempt.yaml" if name == "registry" else f"examples/{name}")
+        return self.dir / ("model-rules.yaml" if name == "registry" else f"examples/{name}")
 
     def edit(self, name, old, new):
         p = self.path(name)
@@ -67,7 +67,7 @@ class CheckTests(unittest.TestCase):
 
     def test_cli_golden_exit_zero(self):
         proc = subprocess.run([sys.executable, str(HERE / "kempt.py"),
-                               "--config", str(HERE / "kempt.yaml"),
+                               "--config", str(HERE / "model-rules.yaml"),
                                "--root", str(HERE / "examples"), "--today", "2026-12-12", "--strict"],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -115,7 +115,7 @@ class CheckTests(unittest.TestCase):
         p = self.repo.path("AGENTS.md")
         text = p.read_text()
         p.write_text(text[:text.index("\n<!-- model-rule: sol-no-silent-retry -->")] + "\n")
-        self.assertFails("retired-model-rules", "kempt.yaml: delete entry 'sol-no-silent-retry'")
+        self.assertFails("retired-model-rules", "model-rules.yaml: delete entry 'sol-no-silent-retry'")
 
     def test_memory_rule_on_retired_model_fails(self):
         self.repo.edit("registry", "claude: [claude-opus-5-5]", "claude: [claude-opus-6]")
@@ -235,7 +235,7 @@ class CheckTests(unittest.TestCase):
 class YamlSubsetTests(unittest.TestCase):
     def test_golden_registry_without_pyyaml(self):
         with mock.patch.dict(sys.modules, {"yaml": None}):
-            cfg = kempt.load_config(HERE / "kempt.yaml")
+            cfg = kempt.load_config(HERE / "model-rules.yaml")
         self.assertEqual(cfg["active"], {"claude-opus-5-5", "gpt-6.1-sol", "gpt-6.3-astra"})
         self.assertEqual(len(cfg["rules"]), 4)
         self.assertEqual(cfg["memory"]["max_lines"], 200)
@@ -255,7 +255,7 @@ class YamlSubsetTests(unittest.TestCase):
             import yaml
         except ImportError:
             self.skipTest("PyYAML not installed")
-        text = (HERE / "kempt.yaml").read_text()
+        text = (HERE / "model-rules.yaml").read_text()
         self.assertEqual(kempt.parse_yaml_subset(text), kempt._normalize(yaml.safe_load(text)))
 
     def test_scalars_and_comments(self):

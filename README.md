@@ -26,7 +26,7 @@ condition. When you retire a model, CI names every line to delete.
 Python 3.9 or newer. No dependencies. PyYAML is used if installed.
 
 ```console
-$ python3 kempt.py --config kempt.yaml --root examples --strict
+$ python3 kempt.py --config model-rules.yaml --root examples --strict
 ok    shared-invariants      CLAUDE.md == AGENTS.md == registry (5 invariants)
 ok    retired-model-rules    6 markers, all on active models
 ok    orphan-registry-rules  6 active registry entries, each with one marker
@@ -38,10 +38,10 @@ ok: 6 checks, 0 failed, 0 warned (strict)
 ```
 
 Now upgrade Codex. Remove `gpt-6.1-sol` from `active_models` in
-`kempt.yaml` and run it again:
+`model-rules.yaml` and run it again:
 
 ```console
-$ python3 kempt.py --config kempt.yaml --root examples
+$ python3 kempt.py --config model-rules.yaml --root examples
 ok    shared-invariants      CLAUDE.md == AGENTS.md == registry (5 invariants)
 FAIL  retired-model-rules    AGENTS.md:46 delete model-rule 'sol-no-silent-retry': gpt-6.1-sol is not an active model
 ok    orphan-registry-rules  5 active registry entries, each with one marker
@@ -69,7 +69,7 @@ re-test the workaround and push the date out, or delete it.
 
 ## How the markers work
 
-`kempt.yaml` is the source of truth. The instruction files carry
+`model-rules.yaml` is the source of truth. The instruction files carry
 markers that point into it.
 
 Shared invariants are project rules both harnesses must follow. They live in
@@ -134,11 +134,11 @@ unreadable.
 
 ## Use it in your repo
 
-Copy `kempt.py` and `kempt.yaml` to the repo root:
+Copy `kempt.py` and `model-rules.yaml` to the repo root:
 
 ```console
 $ curl -fsSLO https://raw.githubusercontent.com/ghstparticle/kempt-md/main/kempt.py
-$ curl -fsSLO https://raw.githubusercontent.com/ghstparticle/kempt-md/main/kempt.yaml
+$ curl -fsSLO https://raw.githubusercontent.com/ghstparticle/kempt-md/main/model-rules.yaml
 $ chmod +x kempt.py
 ```
 
@@ -161,7 +161,7 @@ jobs:
       - run: python3 kempt.py --strict
 ```
 
-`--root` defaults to `.` and `--config` to `kempt.yaml`, so a repo with
+`--root` defaults to `.` and `--config` to `model-rules.yaml`, so a repo with
 the three files at its root needs no flags.
 
 ## Writing good entries
@@ -175,7 +175,7 @@ the three files at its root needs no flags.
 ## Files
 
 ```
-kempt.yaml                    registry
+model-rules.yaml              registry
 kempt.py                      the check, stdlib only
 test_kempt.py                 unittest suite
 examples/                     golden CLAUDE.md, AGENTS.md, MEMORY.md for a sample Go API

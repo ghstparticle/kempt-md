@@ -36,7 +36,7 @@ Go HTTP API for the Acme order service. Postgres 16, shipped as one container.
 ## Model-scoped workarounds
 
 These exist because of one model's habits. Each has an entry in
-`kempt.yaml` with a review date and a deletion condition.
+`model-rules.yaml` with a review date and a deletion condition.
 
 <!-- model-rule: opus-5-5-no-speculative-subagents -->
 - Do lookups yourself when they take fewer than five tool calls. Spawn a

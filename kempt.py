@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Fail CI when CLAUDE.md, AGENTS.md or MEMORY.md carry rules for retired models.
 
-Reads kempt.yaml, scans the instruction files for rule markers, and runs
+Reads model-rules.yaml, scans the instruction files for rule markers, and runs
 six checks. Exit 0 = pass, 1 = a check failed, 2 = bad config or usage.
 
 Zero dependencies. Uses PyYAML when installed, otherwise a small parser for the
-YAML subset kempt.yaml uses (maps, lists, flow lists, quoted scalars).
+YAML subset model-rules.yaml uses (maps, lists, flow lists, quoted scalars).
 """
 import argparse
 import datetime as dt
@@ -348,14 +348,14 @@ def check_retired(cfg, markers, marker_errors):
         rule = registry.get(rule_id)
         if rule is None:
             out.append(("FAIL", f"{fname}:{n} {kind} '{rule_id}' is not in the registry: "
-                                f"add it to kempt.yaml or delete the block"))
+                                f"add it to model-rules.yaml or delete the block"))
         elif rule.get("model_id") and rule["model_id"] not in cfg["active"]:
             out.append(("FAIL", f"{fname}:{n} delete {kind} '{rule_id}': "
                                 f"{rule['model_id']} is not an active model"))
     seen = {m[2] for m in markers}
     for rule_id, rule in registry.items():
         if rule_id not in seen and rule.get("model_id") and rule["model_id"] not in cfg["active"]:
-            out.append(("FAIL", f"kempt.yaml: delete entry '{rule_id}': "
+            out.append(("FAIL", f"model-rules.yaml: delete entry '{rule_id}': "
                                 f"{rule['model_id']} is not an active model"))
     if not out:
         out.append(("ok", f"{len(markers)} markers, all on active models"))
@@ -472,7 +472,7 @@ def run(config, root, today, strict, stream=sys.stdout):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--config", default="kempt.yaml", help="registry file (default: kempt.yaml)")
+    p.add_argument("--config", default="model-rules.yaml", help="registry file (default: model-rules.yaml)")
     p.add_argument("--root", default=".", help="directory holding CLAUDE.md, AGENTS.md, MEMORY.md (default: .)")
     p.add_argument("--today", help="pretend today is YYYY-MM-DD (default: system date)")
     p.add_argument("--strict", action="store_true", help="treat warnings as failures")
