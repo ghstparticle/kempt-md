@@ -1,152 +1,95 @@
 # kempt-md
 
-Keep `CLAUDE.md`, `AGENTS.md`, and `MEMORY.md` kempt across model upgrades.
-
-`kempt.py` is a registry-driven CI check that names every stale model
-workaround in those files so you can delete it.
-
-## The problem
-
-Instruction files collect two kinds of lines. Project facts ("migrations are
-append-only") stay true until the code changes. Model workarounds ("run the
-full test suite, this model stops after unit tests") are true for one model
-and wrong or wasteful for the next.
-
-Nothing marks which is which. After an upgrade the old workarounds stay in
-the prompt, cost tokens on every turn, and steer the new model against habits
-it no longer has. Meanwhile the project facts drift apart between `CLAUDE.md`
-and `AGENTS.md` because someone edits one file and forgets the other.
-
-This repo gives each workaround an owner: a registry entry with the model it
-targets, the evidence that justified it, a review date and a deletion
-condition. When you retire a model, CI names every line to delete.
+`kempt-md` keeps `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `MEMORY.md`, and multi-model routing clean across model upgrades. Every model workaround and role assignment gets an owner, evidence, and expiry date in `model-rules.yaml`, enforced by zero-dependency Python scripts (`kempt.py` and `route.py`, Python 3.9+). Do not copy the sample topology or rules from this repo; your agent should audit your own session logs first and derive your registry from observed behavior.
 
 ## Quickstart
 
-Python 3.9 or newer. No dependencies. PyYAML is used if installed.
+Paste this line into your coding agent:
 
-```console
-$ python3 kempt.py --config model-rules.yaml --root examples --strict
-ok    shared-invariants      CLAUDE.md == AGENTS.md == registry (5 invariants)
-ok    retired-model-rules    6 markers, all on active models
-ok    orphan-registry-rules  6 active registry entries, each with one marker
-ok    stale-review-dates     next review 2027-02-01
-ok    memory-cap             MEMORY.md 33/200 lines
-ok    file-budgets           CLAUDE.md 49/200 lines, AGENTS.md 1718/32768 bytes
-
-ok: 6 checks, 0 failed, 0 warned (strict)
+```text
+Read https://raw.githubusercontent.com/ghstparticle/kempt-md/main/AGENT_QUICKSTART.md and set up kempt-md in this repo.
 ```
 
-Now upgrade Codex. Remove `gpt-6.1-sol` from `active_models` in
-`model-rules.yaml` and run it again:
+[`AGENT_QUICKSTART.md`](AGENT_QUICKSTART.md) walks the agent through the 3-slice third-model session audit, `model-rules.yaml` generation, marker wiring, `route.py`, and CI, so you do not need to read the rest of this file.
+
+---
+
+## Reference
+
+### CLI commands
+
+PyYAML is used if installed; otherwise a built-in stdlib parser handles the documented YAML subset used by `model-rules.yaml`. Both tools accept `--topology <path>` if you keep `role_topology` and `review_tiers` in a separate file.
 
 ```console
-$ python3 kempt.py --config model-rules.yaml --root examples
-ok    shared-invariants      CLAUDE.md == AGENTS.md == registry (5 invariants)
-FAIL  retired-model-rules    AGENTS.md:46 delete model-rule 'sol-no-silent-retry': gpt-6.1-sol is not an active model
-ok    orphan-registry-rules  5 active registry entries, each with one marker
-ok    stale-review-dates     next review 2027-02-01
-ok    memory-cap             MEMORY.md 33/200 lines
-ok    file-budgets           CLAUDE.md 49/200 lines, AGENTS.md 1718/32768 bytes
+# Validate instruction files, markers, budgets, role_topology, and review_tiers
+python3 kempt.py --config model-rules.yaml --root examples --strict
 
-FAIL: 6 checks, 1 failed, 0 warned
+# Preview upcoming review_after expirations
+python3 kempt.py --config model-rules.yaml --root examples --today 2027-02-10
+
+# Resolve a role (falls back automatically when primaries are excluded)
+python3 route.py --config model-rules.yaml --role coding --json
+python3 route.py --config model-rules.yaml --role coding --exclude claude-opus-5-5 --json
+
+# Enforce an opposite-family reviewer (accepts model ID or family; halts with exit 1 if none left)
+python3 route.py --config model-rules.yaml --role secondary_review --implementer claude-opus-5-5 --json
+
+# Classify a git diff into Tier 0/1/2 and pick its opposite-family reviewer
+# Uses git diff --numstat -z -M <sha>...HEAD -- on a clean tree (or pass --allow-dirty / --numstat-file)
+python3 route.py --config model-rules.yaml --classify-diff --base main --implementer claude-opus-5-5 --json
+printf '1\t0\tmigrations/004_add_index.sql\n' | python3 route.py --config model-rules.yaml --classify-diff --numstat-file - --implementer claude-opus-5-5 --json
 ```
 
-Delete the marked block in `AGENTS.md` and its registry entry. CI goes green.
+**Review tiers (`--classify-diff`):**
+- **Tier 0 (`skip`, 0 rounds):** counted lines `<= tier0_max_lines`, all changed files match `doc_and_test_globs`, zero `high_risk_paths`.
+- **Tier 1 (`focused`, up to 2 rounds):** code changes below `tier2_min_lines` with zero `high_risk_paths`.
+- **Tier 2 (`deep_adversarial`, up to 3 rounds):** counted lines `>= tier2_min_lines` or any file (including renames) touching `high_risk_paths`. Lockfiles and data fixtures in `uncounted_paths` do not inflate line count; code files and code-to-fixture renames stay counted.
 
-Review dates work the same way. Run with a future date to see what comes due:
+### Marker syntax
 
-```console
-$ python3 kempt.py --root examples --today 2027-02-10
-...
-warn  stale-review-dates     'sol-no-silent-retry' (AGENTS.md) review was due 2027-02-01 (9d ago); delete when: Sol is retired or the flaky-test eval stops showing silent retries
-...
-ok: 6 checks, 0 failed, 1 warned
-```
-
-A past `review_after` warns and exits 0. Under `--strict` it fails. Either
-re-test the workaround and push the date out, or delete it.
-
-## How the markers work
-
-`model-rules.yaml` is the source of truth. The instruction files carry
-markers that point into it.
-
-Shared invariants are project rules both harnesses must follow. They live in
-the registry as a list and appear byte for byte in `CLAUDE.md` and
-`AGENTS.md`:
+Shared invariants appear byte for byte in `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` (checked when `model_rules` references `GEMINI.md`, or when `active_models` declares `gemini` and `GEMINI.md` exists under `--root`):
 
 ```markdown
 <!-- shared-invariants:start -->
 - Run `make test` before saying a change is done. Paste the summary line.
-- Never edit a file under `migrations/` that is already applied. Add a new one.
 <!-- shared-invariants:end -->
 ```
 
-Model rules wrap a workaround for one model. The ID must exist under
-`model_rules` with `file` set to the file that holds it:
+Model-scoped workarounds (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and dated or model-scoped memory entries (`MEMORY.md`):
 
 ```markdown
 <!-- model-rule: astra-full-test-run -->
 - Run `make test`, not a single package.
 <!-- /model-rule -->
-```
 
-```yaml
-model_rules:
-  - id: astra-full-test-run
-    file: AGENTS.md
-    model_id: gpt-6.3-astra
-    added_at: 2026-12-05
-    review_after: 2027-03-15
-    evidence: "acme-api PR 418: declared done after unit tests, integration suite red"
-    delete_when: "Astra runs the full suite unprompted on 10 of 10 eval tasks"
-```
-
-Memory rules do the same for `MEMORY.md`. Durable facts stay as plain lines.
-Anything tied to a model or a temporary condition goes in a block, with
-`model_id` optional:
-
-```markdown
 <!-- memory-rule: staging-db-reset-window -->
 - 2026-11-28 Staging resets its database nightly at 03:00 UTC.
 <!-- /memory-rule -->
 ```
 
-## Checks
+Two-harness repos that omit `GEMINI.md`, `role_topology`, and `review_tiers` run only the original six checks.
+
+### Checks
 
 | Check | Fails when | Level |
 |---|---|---|
-| `shared-invariants` | the blocks in `CLAUDE.md` and `AGENTS.md` differ from each other or from the registry | fail |
-| `retired-model-rules` | a marker or registry entry targets a model not in `active_models`, a marker ID is unknown, or a marker is malformed | fail |
+| `shared-invariants` | `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` (when opted in) differ from each other or the registry | fail |
+| `retired-model-rules` | a marker or entry targets a model not in `active_models`, a marker ID is unknown, or markers are malformed | fail |
 | `orphan-registry-rules` | an active registry entry has no marker, sits in the wrong file, or appears twice | fail |
-| `stale-review-dates` | today is past `review_after` | warn, fail with `--strict` |
+| `stale-review-dates` | today is past `review_after` on a rule, memory entry, or `role_topology` | warn / fail (`--strict`) |
 | `memory-cap` | `MEMORY.md` exceeds `max_lines` (default 200) | fail |
-| `file-budgets` | `CLAUDE.md` exceeds 200 lines, or `AGENTS.md` exceeds 32 KiB | warn / fail |
+| `file-budgets` | `CLAUDE.md` or `GEMINI.md` exceeds 200 lines, or `AGENTS.md` exceeds 32 KiB | warn / fail |
+| `role-topology` | (if present) inactive model in `models`/`fallback`, duplicate or empty role, or `opposite_family: true` with `< 2` active families | fail |
+| `review-tiers` | (if present) `tier0_max_lines < 0`, `tier2_min_lines <= tier0_max_lines`, or any path list is empty | fail |
 
-The `CLAUDE.md` budget is a size target, not a hard limit, so it warns. The
-`MEMORY.md` cap matches the 200 lines Claude Code loads from auto memory at
-session start. The 32 KiB figure is Codex's default `project_doc_max_bytes`;
-text past it is never read, so that one always fails.
+### Exit codes
 
-Exit codes: `0` pass, `1` a check failed, `2` the registry is malformed or
-unreadable.
+- `kempt.py`: `0` pass, `1` check failed, `2` bad config or usage.
+- `route.py`: `0` routed/classified, `1` no eligible model remains (halt), `2` bad config, dirty tree, empty live diff, or bad usage.
 
-## Use it in your repo
-
-Copy `kempt.py` and `model-rules.yaml` to the repo root:
-
-```console
-$ curl -fsSLO https://raw.githubusercontent.com/ghstparticle/kempt-md/main/kempt.py
-$ curl -fsSLO https://raw.githubusercontent.com/ghstparticle/kempt-md/main/model-rules.yaml
-$ chmod +x kempt.py
-```
-
-Replace the example entries with your own, wrap your workarounds in markers,
-and add:
+### CI snippet
 
 ```yaml
-# .github/workflows/kempt.yml
 name: kempt
 on: [push, pull_request]
 permissions:
@@ -161,27 +104,19 @@ jobs:
       - run: python3 kempt.py --strict
 ```
 
-`--root` defaults to `.` and `--config` to `model-rules.yaml`, so a repo with
-the three files at its root needs no flags.
-
-## Writing good entries
-
-- `evidence` names a specific failure: a PR, an eval run, a transcript. "Model
-  is sloppy" is not evidence.
-- `delete_when` is a test you can run, not a feeling.
-- `review_after` is close. Three months is plenty; models ship faster than that.
-- If a rule applies to every model, it is a shared invariant. Move it.
-
-## Files
+### Files
 
 ```
-model-rules.yaml              registry
-kempt.py                      the check, stdlib only
-test_kempt.py                 unittest suite
-examples/                     golden CLAUDE.md, AGENTS.md, MEMORY.md for a sample Go API
-.github/workflows/            CI for this repo
+AGENT_QUICKSTART.md   self-contained agent playbook (3-slice audit + setup + retirement loop)
+model-rules.yaml      sample registry (invariants, rules, role_topology, review_tiers)
+kempt.py              registry and marker check, stdlib only
+route.py              role router and diff-tier classifier, stdlib only
+test_kempt.py         unittest suite for kempt.py
+test_route.py         unittest suite for route.py
+examples/             golden CLAUDE.md, AGENTS.md, GEMINI.md, MEMORY.md for a sample Go API
+.github/workflows/    CI matrix (Python 3.9 and 3.13, stdlib and PyYAML)
 ```
 
-## License
+### License
 
 MIT

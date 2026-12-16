@@ -1,16 +1,19 @@
-# Registry for model-scoped instructions in CLAUDE.md, AGENTS.md and MEMORY.md.
-# kempt.py fails CI when a rule outlives the model it was written for.
+# Registry for model-scoped instructions in CLAUDE.md, AGENTS.md, GEMINI.md and MEMORY.md,
+# plus role routing and diff-based review tiers.
+# kempt.py fails CI when a rule or role assignment outlives the model it was written for.
 schema_version: 1
-updated_at: 2026-12-12
+updated_at: 2026-12-16
 
-# Models each harness runs today. Retire a model by deleting it here;
-# every rule scoped to it then fails until you delete the rule too.
+# Models each family runs today. Top-level keys are model families (used by
+# opposite_family checks in role_topology). Retire a model by deleting it here;
+# every rule and role assignment scoped to it then fails until you update it too.
 active_models:
   claude: [claude-opus-5-5]
   codex: [gpt-6.1-sol, gpt-6.3-astra]
+  gemini: [gemini-4-neon-high]
 
 # Rendered as "- <line>" between the shared-invariants markers.
-# CLAUDE.md and AGENTS.md must carry this block byte for byte.
+# CLAUDE.md, AGENTS.md, and GEMINI.md (when present) must carry this block byte for byte.
 shared_invariants:
   - "Run `make test` before saying a change is done. Paste the summary line."
   - "Never edit a file under `migrations/` that is already applied. Add a new one."
@@ -51,6 +54,14 @@ model_rules:
     evidence: "acme-api PR 377: wrapped a flaky call in a retry loop instead of reporting it"
     delete_when: "Sol is retired or the flaky-test eval stops showing silent retries"
 
+  - id: neon-high-verify-handler-errors
+    file: GEMINI.md
+    model_id: gemini-4-neon-high
+    added_at: 2026-12-10
+    review_after: 2027-03-20
+    evidence: "acme-api PR 424: returned 500 on domain validation error instead of mapping to 400"
+    delete_when: "Error-mapping eval passes on 10 of 10 runs without the reminder"
+
 memory_rules:
   file: MEMORY.md
   max_lines: 200
@@ -65,3 +76,58 @@ memory_rules:
       added_at: 2026-12-08
       review_after: 2027-03-01
       delete_when: "Model stops hand-editing files under internal/db/gen/"
+
+# Role-to-model routing. kempt.py validates every model against active_models and
+# checks review_after; route.py resolves roles and enforces opposite-family review.
+role_topology:
+  review_after: 2027-03-15
+  roles:
+    - role: coding
+      covers: "implementation, bug fixes, tests, and refactors"
+      models: [claude-opus-5-5]
+      fallback:
+        when: "primary model is unavailable or over quota"
+        models: [gemini-4-neon-high]
+
+    - role: framing_and_synthesis
+      covers: "architecture specs, incident writeups, and cross-file design"
+      models: [claude-opus-5-5]
+
+    - role: visual_design
+      covers: "UI layout, styling, and interactive prototypes"
+      models: [gpt-6.3-astra]
+      never: "default routine coding or PR review"
+
+    - role: secondary_review
+      covers: "independent PR and diff review before merge"
+      opposite_family: true
+      models: [claude-opus-5-5, gemini-4-neon-high]
+      never: "self-review by the implementing model family"
+
+# Sliding review-effort gate used by route.py --classify-diff.
+review_tiers:
+  tier0_max_lines: 25
+  tier2_min_lines: 300
+  high_risk_paths:
+    - migrations/
+    - internal/auth/
+    - .github/workflows/
+    - infra/
+    - security/
+    - CLAUDE.md
+    - AGENTS.md
+    - GEMINI.md
+    - model-rules.yaml
+    - kempt.py
+    - route.py
+  uncounted_paths:
+    - go.sum
+    - package-lock.json
+    - bun.lock
+    - "*.snap"
+    - "testdata/*.json"
+  doc_and_test_globs:
+    - "*.md"
+    - "*_test.go"
+    - "test_*.py"
+    - "*.test.ts"

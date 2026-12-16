@@ -15,6 +15,7 @@ jobs:
     strategy:
       matrix:
         python: ["3.9", "3.13"]
+        parser: ["stdlib", "pyyaml"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,5 +23,25 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      - name: Install pinned PyYAML
+        if: matrix.parser == 'pyyaml'
+        run: python3 -m pip install --no-cache-dir PyYAML==6.0.2
+      - name: Verify stdlib-only environment
+        if: matrix.parser == 'stdlib'
+        run: |
+          python3 -c '
+          try:
+              import yaml
+          except ImportError:
+              print("confirmed: PyYAML not installed (stdlib subset parser active)")
+          else:
+              raise SystemExit("unexpected PyYAML in stdlib-only CI leg")
+          '
       - run: python3 kempt.py --config model-rules.yaml --root examples --strict
-      - run: python3 -m unittest test_kempt.py -v
+      - run: python3 -m unittest discover -v
+      - name: Smoke check route.py
+        run: |
+          python3 route.py --config model-rules.yaml --role coding --json
+          python3 route.py --config model-rules.yaml --role secondary_review --implementer claude-opus-5-5 --json
+          printf '10\t2\tREADME.md\n' | python3 route.py --config model-rules.yaml --classify-diff --numstat-file - --implementer claude-opus-5-5 --json
+          printf '1\t0\tmigrations/004_add_index.sql\n' | python3 route.py --config model-rules.yaml --classify-diff --numstat-file - --implementer claude-opus-5-5 --json

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Fail CI when CLAUDE.md, AGENTS.md or MEMORY.md carry rules for retired models.
+"""Fail CI when instruction files or role routing outlive the models they target.
 
-Reads model-rules.yaml, scans the instruction files for rule markers, and runs
-six checks. Exit 0 = pass, 1 = a check failed, 2 = bad config or usage.
+Reads model-rules.yaml, scans CLAUDE.md, AGENTS.md, GEMINI.md (when present)
+and MEMORY.md for rule markers, validates optional role_topology and
+review_tiers sections, and runs up to eight checks.
+Exit 0 = pass, 1 = a check failed, 2 = bad config or usage.
 
 Zero dependencies. Uses PyYAML when installed, otherwise a small parser for the
 YAML subset model-rules.yaml uses (maps, lists, flow lists, quoted scalars).
@@ -15,8 +17,11 @@ import sys
 from pathlib import Path
 
 CLAUDE_MAX_LINES = 200          # size target for CLAUDE.md; warns, not a hard limit
+GEMINI_MAX_LINES = 200          # size target for GEMINI.md; warns, not a hard limit
 AGENTS_MAX_BYTES = 32 * 1024    # Codex stops reading AGENTS.md past 32 KiB
-INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+CORE_INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+OPTIONAL_INSTRUCTION_FILES = (("GEMINI.md", "gemini"),)
+INSTRUCTION_FILES = CORE_INSTRUCTION_FILES + tuple(name for name, _ in OPTIONAL_INSTRUCTION_FILES)
 
 SHARED_START = "<!-- shared-invariants:start -->"
 SHARED_END = "<!-- shared-invariants:end -->"
@@ -88,17 +93,30 @@ def _scalar(text, lineno):
         if not text.endswith("]"):
             raise ConfigError(f"line {lineno}: unterminated flow list")
         inner = text[1:-1].strip()
-        return [_scalar(part, lineno) for part in _split_flow(inner)] if inner else []
-    if text in ("null", "~", ""):
+        if not inner:
+            return []
+        parts = _split_flow(inner)
+        if parts and not parts[-1].strip():
+            parts.pop()
+        if not parts or any(not part.strip() for part in parts):
+            raise ConfigError(f"line {lineno}: empty item in flow list")
+        return [_scalar(part, lineno) for part in parts]
+    if text == "{}":
+        return {}
+    if text in ("null", "Null", "NULL", "~", ""):
         return None
-    if text in ("true", "false"):
-        return text == "true"
-    if re.fullmatch(r"-?\d+", text):
+    if text in ("true", "True", "TRUE", "false", "False", "FALSE"):
+        return text in ("true", "True", "TRUE")
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", text):
         return int(text)
+    if text.startswith("*"):
+        raise ConfigError(f"line {lineno}: unquoted leading '*' is a YAML alias; quote globs like '\"*.md\"'")
     return text
 
 
 def parse_yaml_subset(text):
+    if text.startswith("\ufeff"):
+        text = text[1:]
     lines = []
     for n, raw in enumerate(text.splitlines(), 1):
         body = _strip_comment(raw).rstrip()
@@ -107,6 +125,8 @@ def parse_yaml_subset(text):
         if "\t" in body[: len(body) - len(body.lstrip())]:
             raise ConfigError(f"line {n}: tabs are not allowed for indentation")
         lines.append([len(body) - len(body.lstrip(" ")), body.strip(), n])
+    if lines and lines[0][0] == 0 and lines[0][1] == "---":
+        lines.pop(0)
     if not lines:
         return {}
     value, pos = _block(lines, 0, lines[0][0])
@@ -184,8 +204,32 @@ def load_yaml(text):
         import yaml
     except ImportError:
         return parse_yaml_subset(text)
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            try:
+                dup = key in mapping
+            except TypeError:
+                line = key_node.start_mark.line + 1
+                raise ConfigError(f"line {line}: unhashable mapping key")
+            if dup:
+                line = key_node.start_mark.line + 1
+                raise ConfigError(f"line {line}: duplicate key '{key}'")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping,
+    )
     try:
-        return _normalize(yaml.safe_load(text))
+        loaded = yaml.load(text, Loader=_UniqueKeyLoader)
+        return {} if loaded is None else _normalize(loaded)
     except yaml.YAMLError as exc:
         raise ConfigError(str(exc).splitlines()[0])
 
@@ -210,9 +254,88 @@ def _memory_file(value):
     return path.as_posix()
 
 
-def load_config(path):
+def _parse_model_list(value, where):
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):
+        raise ConfigError(f"{where} must be a list of model IDs")
+    return list(value)
+
+
+def _parse_role_topology(rt, source_name):
+    if not isinstance(rt, dict):
+        raise ConfigError("role_topology must be a mapping")
+    review_after = _date(rt["review_after"], "role_topology") if rt.get("review_after") is not None else None
+    raw_roles = rt.get("roles")
+    if raw_roles is None:
+        raw_roles = []
+    if not isinstance(raw_roles, list):
+        raise ConfigError("role_topology.roles must be a list")
+    roles = []
+    for idx, entry in enumerate(raw_roles):
+        where = f"role_topology.roles[{idx}]"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{where} must be a mapping")
+        name = entry.get("role")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where}: missing 'role'")
+        models = _parse_model_list(entry.get("models"), f"{where}.models")
+        opp = entry.get("opposite_family", False)
+        if not isinstance(opp, bool):
+            raise ConfigError(f"{where}.opposite_family must be a boolean")
+        covers = entry.get("covers")
+        if covers is not None and not isinstance(covers, str):
+            raise ConfigError(f"{where}.covers must be a string")
+        never = entry.get("never")
+        if never is not None and not isinstance(never, str):
+            raise ConfigError(f"{where}.never must be a string")
+        fb_raw = entry.get("fallback")
+        fallback = None
+        if fb_raw is not None:
+            if not isinstance(fb_raw, dict):
+                raise ConfigError(f"{where}.fallback must be a mapping")
+            fb_when = fb_raw.get("when")
+            if fb_when is not None and not isinstance(fb_when, str):
+                raise ConfigError(f"{where}.fallback.when must be a string")
+            fb_models = _parse_model_list(fb_raw.get("models"), f"{where}.fallback.models")
+            fallback = {"when": fb_when, "models": fb_models}
+        roles.append({
+            "role": name.strip(),
+            "covers": covers,
+            "models": models,
+            "fallback": fallback,
+            "opposite_family": opp,
+            "never": never,
+        })
+    return {"review_after": review_after, "roles": roles, "source": source_name}
+
+
+def review_tier_errors(rt):
+    """Return a list of validation errors for a review_tiers mapping."""
+    errors = []
+    t0 = rt.get("tier0_max_lines")
+    t0_ok = isinstance(t0, int) and not isinstance(t0, bool) and t0 >= 0
+    if not t0_ok:
+        errors.append("review_tiers.tier0_max_lines must be an integer >= 0")
+    t2 = rt.get("tier2_min_lines")
+    t2_ok = isinstance(t2, int) and not isinstance(t2, bool)
+    if not t2_ok:
+        errors.append("review_tiers.tier2_min_lines must be an integer")
+    elif t0_ok and t2 <= t0:
+        errors.append(f"review_tiers.tier2_min_lines ({t2}) must be greater than tier0_max_lines ({t0})")
+    elif not t0_ok and t2 < 1:
+        errors.append("review_tiers.tier2_min_lines must be >= 1")
+    for key in ("high_risk_paths", "uncounted_paths", "doc_and_test_globs"):
+        val = rt.get(key)
+        if not isinstance(val, list) or not val or not all(isinstance(p, str) and p.strip() for p in val):
+            errors.append(f"review_tiers.{key} must be a non-empty list of strings")
+    return errors
+
+
+def load_config(path, topology_path=None):
+    config_path = Path(path)
     try:
-        data = load_yaml(Path(path).read_text(encoding="utf-8"))
+        data = load_yaml(config_path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ConfigError(f"cannot read {path}: {exc.strerror}")
     if not isinstance(data, dict):
@@ -220,12 +343,45 @@ def load_config(path):
     if data.get("schema_version") != 1:
         raise ConfigError("schema_version must be 1")
 
+    topo_source = config_path.name
+    if topology_path is not None:
+        tpath = Path(topology_path)
+        try:
+            tdata = load_yaml(tpath.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise ConfigError(f"cannot read {topology_path}: {exc.strerror}")
+        if not isinstance(tdata, dict):
+            raise ConfigError(f"{topology_path}: top level must be a mapping")
+        if "role_topology" not in tdata and "review_tiers" not in tdata:
+            raise ConfigError(f"{topology_path}: expected 'role_topology' or 'review_tiers'")
+        data = dict(data)
+        if "role_topology" in tdata:
+            data["role_topology"] = tdata["role_topology"]
+            topo_source = tpath.name
+        if "review_tiers" in tdata:
+            data["review_tiers"] = tdata["review_tiers"]
+
     models = data.get("active_models") or {}
     if not isinstance(models, dict):
         raise ConfigError("active_models must map harness -> list of model IDs")
     active = set()
+    active_by_family = {}
+    model_family = {}
     for harness, ids in models.items():
-        active.update([ids] if isinstance(ids, str) else (ids or []))
+        if isinstance(ids, str):
+            id_list = [ids]
+        elif ids is None:
+            id_list = []
+        elif isinstance(ids, list) and all(isinstance(m, str) and m.strip() for m in ids):
+            id_list = list(ids)
+        else:
+            raise ConfigError(f"active_models.{harness} must be a list of model IDs")
+        active_by_family[harness] = id_list
+        for m in id_list:
+            if m in model_family and model_family[m] != harness:
+                raise ConfigError(f"active_models: model '{m}' listed under both '{model_family[m]}' and '{harness}'")
+            model_family[m] = harness
+            active.add(m)
 
     rules = {}
     for idx, rule in enumerate(data.get("model_rules") or []):
@@ -236,9 +392,10 @@ def load_config(path):
             if not rule.get(key):
                 raise ConfigError(f"{where}: missing '{key}'")
         if rule["file"] not in INSTRUCTION_FILES:
-            raise ConfigError(f"{where}: file must be CLAUDE.md or AGENTS.md")
+            raise ConfigError(f"{where}: file must be one of {', '.join(INSTRUCTION_FILES)}")
         if rule["id"] in rules:
             raise ConfigError(f"{where}: duplicate id '{rule['id']}'")
+        rule = dict(rule)
         rule["review_after"] = _date(rule["review_after"], where)
         _date(rule["added_at"], where)
         rules[rule["id"]] = rule
@@ -260,15 +417,36 @@ def load_config(path):
                 raise ConfigError(f"{where}: missing '{key}'")
         if entry["id"] in memory["entries"] or entry["id"] in rules:
             raise ConfigError(f"{where}: duplicate id '{entry['id']}'")
+        entry = dict(entry)
         entry["review_after"] = _date(entry["review_after"], where)
         _date(entry["added_at"], where)
         entry["file"] = memory["file"]
         memory["entries"][entry["id"]] = entry
 
     shared = data.get("shared_invariants") or []
-    if not all(isinstance(s, str) for s in shared):
+    if not isinstance(shared, list) or not all(isinstance(s, str) for s in shared):
         raise ConfigError("shared_invariants must be a list of strings")
-    return {"active": active, "rules": rules, "memory": memory, "shared": shared}
+
+    role_topology = None
+    if data.get("role_topology") is not None:
+        role_topology = _parse_role_topology(data["role_topology"], topo_source)
+
+    review_tiers = None
+    if data.get("review_tiers") is not None:
+        if not isinstance(data["review_tiers"], dict):
+            raise ConfigError("review_tiers must be a mapping")
+        review_tiers = dict(data["review_tiers"])
+
+    return {
+        "active": active,
+        "active_by_family": active_by_family,
+        "model_family": model_family,
+        "rules": rules,
+        "memory": memory,
+        "shared": shared,
+        "role_topology": role_topology,
+        "review_tiers": review_tiers,
+    }
 
 
 # --- file scanning ---------------------------------------------------------
@@ -314,11 +492,21 @@ def shared_block(text):
     return text[start:end].strip("\n") if end > start else None
 
 
+def active_instruction_files(cfg, root):
+    """Return instruction filenames to check: CLAUDE.md, AGENTS.md, plus optional files when opted in."""
+    names = list(CORE_INSTRUCTION_FILES)
+    referenced = {r["file"] for r in cfg["rules"].values()}
+    for name, family in OPTIONAL_INSTRUCTION_FILES:
+        if name in referenced or (family in cfg["active_by_family"] and (root / name).is_file()):
+            names.append(name)
+    return tuple(names)
+
+
 # --- checks ----------------------------------------------------------------
 
-def check_shared(cfg, files):
+def check_shared(cfg, files, instruction_files=CORE_INSTRUCTION_FILES):
     out, blocks = [], {}
-    for name in INSTRUCTION_FILES:
+    for name in instruction_files:
         if name not in files:
             out.append(("FAIL", f"{name} not found"))
             continue
@@ -327,17 +515,21 @@ def check_shared(cfg, files):
             out.append(("FAIL", f"{name} needs exactly one {SHARED_START} ... {SHARED_END} block"))
         else:
             blocks[name] = block
-    if len(blocks) == 2 and blocks["CLAUDE.md"] != blocks["AGENTS.md"]:
-        a, b = blocks["CLAUDE.md"].splitlines(), blocks["AGENTS.md"].splitlines()
-        n = next((i for i in range(max(len(a), len(b)))
-                  if i >= len(a) or i >= len(b) or a[i] != b[i]), 0)
-        out.append(("FAIL", f"CLAUDE.md and AGENTS.md shared blocks differ at block line {n + 1}"))
+    present = [n for n in instruction_files if n in blocks]
+    if len(present) >= 2:
+        base = present[0]
+        for other in present[1:]:
+            if blocks[base] != blocks[other]:
+                a, b = blocks[base].splitlines(), blocks[other].splitlines()
+                n = next((i for i in range(max(len(a), len(b)))
+                          if i >= len(a) or i >= len(b) or a[i] != b[i]), 0)
+                out.append(("FAIL", f"{base} and {other} shared blocks differ at block line {n + 1}"))
     expected = "\n".join(f"- {s}" for s in cfg["shared"])
     for name, block in blocks.items():
         if block != expected:
             out.append(("FAIL", f"{name} shared block does not match shared_invariants in the registry"))
     if not out:
-        out.append(("ok", f"CLAUDE.md == AGENTS.md == registry ({len(cfg['shared'])} invariants)"))
+        out.append(("ok", f"{' == '.join(instruction_files)} == registry ({len(cfg['shared'])} invariants)"))
     return out
 
 
@@ -388,14 +580,29 @@ def check_orphans(cfg, markers):
 def check_stale(cfg, today, strict):
     level = "FAIL" if strict else "warn"
     out = []
+    dated = []
     registry = {**cfg["rules"], **cfg["memory"]["entries"]}
-    for rule_id, rule in sorted(registry.items(), key=lambda kv: kv[1]["review_after"]):
-        if rule["review_after"] < today:
-            days = (today - rule["review_after"]).days
-            out.append((level, f"'{rule_id}' ({rule['file']}) review was due {rule['review_after']} "
-                               f"({days}d ago); delete when: {rule['delete_when']}"))
+    for rule_id, rule in registry.items():
+        dated.append((
+            rule["review_after"],
+            rule_id,
+            f"'{rule_id}' ({rule['file']}) review was due {rule['review_after']} "
+            f"({(today - rule['review_after']).days}d ago); delete when: {rule['delete_when']}",
+        ))
+    rt = cfg.get("role_topology")
+    if rt and rt.get("review_after") is not None:
+        rt_date = rt["review_after"]
+        dated.append((
+            rt_date,
+            "role_topology",
+            f"'role_topology' ({rt['source']}) review was due {rt_date} "
+            f"({(today - rt_date).days}d ago); re-verify active role assignments",
+        ))
+    for review_after, _, msg in sorted(dated, key=lambda item: (item[0], item[1])):
+        if review_after < today:
+            out.append((level, msg))
     if not out:
-        nxt = min((r["review_after"] for r in registry.values()), default=None)
+        nxt = min((item[0] for item in dated), default=None)
         out.append(("ok", f"next review {nxt}" if nxt else "no dated rules"))
     return out
 
@@ -425,19 +632,79 @@ def check_budgets(files, strict):
         parts.append(f"AGENTS.md {size}/{AGENTS_MAX_BYTES} bytes")
         if size > AGENTS_MAX_BYTES:
             out.append(("FAIL", f"AGENTS.md is {size} bytes; Codex ignores text past {AGENTS_MAX_BYTES}"))
+    if "GEMINI.md" in files:
+        lines = line_count(files["GEMINI.md"])
+        parts.append(f"GEMINI.md {lines}/{GEMINI_MAX_LINES} lines")
+        if lines > GEMINI_MAX_LINES:
+            out.append(("FAIL" if strict else "warn",
+                        f"GEMINI.md is {lines} lines (guidance: {GEMINI_MAX_LINES})"))
     return out or [("ok", ", ".join(parts) or "no instruction files")]
+
+
+def check_role_topology(cfg):
+    rt = cfg["role_topology"]
+    roles = rt["roles"]
+    out = []
+    if not roles:
+        return [("FAIL", "role_topology.roles is empty")]
+    seen = set()
+    for role in roles:
+        name = role["role"]
+        if name in seen:
+            out.append(("FAIL", f"duplicate role '{name}' in role_topology"))
+        seen.add(name)
+        if not role["models"]:
+            out.append(("FAIL", f"role '{name}' has an empty models list"))
+        for model in role["models"]:
+            if model not in cfg["active"]:
+                out.append(("FAIL", f"role '{name}' references inactive model '{model}': "
+                                    f"update role_topology or active_models"))
+        fb = role.get("fallback")
+        fb_models = []
+        if fb is not None:
+            fb_models = fb["models"]
+            if not fb_models:
+                out.append(("FAIL", f"role '{name}' fallback has an empty models list"))
+            for model in fb_models:
+                if model not in cfg["active"]:
+                    out.append(("FAIL", f"role '{name}' fallback references inactive model '{model}': "
+                                        f"update role_topology or active_models"))
+        if role["opposite_family"]:
+            eligible_active = [m for m in (role["models"] + fb_models) if m in cfg["active"]]
+            families = sorted({cfg["model_family"][m] for m in eligible_active})
+            if len(families) < 2:
+                fam_label = ", ".join(families) if families else "none"
+                out.append(("FAIL", f"role '{name}' has opposite_family: true but only {len(families)} "
+                                    f"active family ({fam_label}); need at least 2"))
+    if not out:
+        out.append(("ok", f"{len(roles)} roles, all models active"))
+    return out
+
+
+def check_review_tiers(cfg):
+    rt = cfg["review_tiers"]
+    errors = review_tier_errors(rt)
+    if errors:
+        return [("FAIL", e) for e in errors]
+    return [(
+        "ok",
+        f"tier0 <= {rt['tier0_max_lines']} lines, tier2 >= {rt['tier2_min_lines']} lines "
+        f"({len(rt['high_risk_paths'])} high-risk, {len(rt['uncounted_paths'])} uncounted, "
+        f"{len(rt['doc_and_test_globs'])} doc/test)",
+    )]
 
 
 # --- main ------------------------------------------------------------------
 
-def run(config, root, today, strict, stream=sys.stdout):
-    cfg = load_config(config)
+def run(config, root, today, strict, stream=sys.stdout, topology=None):
+    cfg = load_config(config, topology_path=topology)
     root = Path(root)
     mem_path = (root / cfg["memory"]["file"]).resolve()
     if not mem_path.is_relative_to(root.resolve()):
         raise ConfigError(f"memory_rules.file '{cfg['memory']['file']}' resolves outside --root")
+    instruction_files = active_instruction_files(cfg, root)
     files = {}
-    for name in INSTRUCTION_FILES + (cfg["memory"]["file"],):
+    for name in instruction_files + (cfg["memory"]["file"],):
         path = root / name
         if path.is_file():
             files[name] = path.read_text(encoding="utf-8")
@@ -450,13 +717,18 @@ def run(config, root, today, strict, stream=sys.stdout):
         marker_errors += errors
 
     results = [
-        ("shared-invariants", check_shared(cfg, files)),
+        ("shared-invariants", check_shared(cfg, files, instruction_files)),
         ("retired-model-rules", check_retired(cfg, markers, marker_errors)),
         ("orphan-registry-rules", check_orphans(cfg, markers)),
         ("stale-review-dates", check_stale(cfg, today, strict)),
         ("memory-cap", check_memory_cap(cfg, files)),
         ("file-budgets", check_budgets(files, strict)),
     ]
+    if cfg["role_topology"] is not None:
+        results.append(("role-topology", check_role_topology(cfg)))
+    if cfg["review_tiers"] is not None:
+        results.append(("review-tiers", check_review_tiers(cfg)))
+
     failed = warned = 0
     for check, findings in results:
         levels = {lvl for lvl, _ in findings}
@@ -471,15 +743,16 @@ def run(config, root, today, strict, stream=sys.stdout):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(prog="kempt.py", description=__doc__.splitlines()[0])
     p.add_argument("--config", default="model-rules.yaml", help="registry file (default: model-rules.yaml)")
-    p.add_argument("--root", default=".", help="directory holding CLAUDE.md, AGENTS.md, MEMORY.md (default: .)")
+    p.add_argument("--topology", help="optional separate YAML file providing role_topology and/or review_tiers")
+    p.add_argument("--root", default=".", help="directory holding instruction files and MEMORY.md (default: .)")
     p.add_argument("--today", help="pretend today is YYYY-MM-DD (default: system date)")
     p.add_argument("--strict", action="store_true", help="treat warnings as failures")
     args = p.parse_args(argv)
     try:
         today = _date(args.today, "--today") if args.today else dt.date.today()
-        return run(args.config, args.root, today, args.strict)
+        return run(args.config, args.root, today, args.strict, topology=args.topology)
     except ConfigError as exc:
         print(f"error {args.config}: {exc}", file=sys.stderr)
         return 2
