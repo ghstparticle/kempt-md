@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail CI when instruction files or role routing outlive the models they target.
 
-Reads model-rules.yaml, scans CLAUDE.md, AGENTS.md, GEMINI.md (when present)
+Reads model-rules.yaml, scans CLAUDE.md, AGENTS.md, GEMINI.md (when opted in)
 and MEMORY.md for rule markers, validates optional role_topology and
 review_tiers sections, and runs up to eight checks.
 Exit 0 = pass, 1 = a check failed, 2 = bad config or usage.
