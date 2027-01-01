@@ -42,7 +42,7 @@ printf '1\t0\tmigrations/004_add_index.sql\n' | python3 route.py --config model-
 
 **Review tiers (`--classify-diff`):**
 - **Tier 0 (`skip`, 0 rounds):** counted lines `<= tier0_max_lines`, all changed files match `doc_and_test_globs`, zero `high_risk_paths`.
-- **Tier 1 (`focused`, up to 2 rounds):** code changes below `tier2_min_lines` with zero `high_risk_paths`.
+- **Tier 1 (`focused`, up to 2 rounds):** everything else below `tier2_min_lines` with zero `high_risk_paths`, including doc/test-only diffs above `tier0_max_lines`.
 - **Tier 2 (`deep_adversarial`, up to 3 rounds):** counted lines `>= tier2_min_lines` or any file (including renames) touching `high_risk_paths`. Lockfiles and data fixtures in `uncounted_paths` do not inflate line count; code files and code-to-fixture renames stay counted.
 
 ### Marker syntax

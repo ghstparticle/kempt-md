@@ -37,7 +37,7 @@ jobs:
           else:
               raise SystemExit("unexpected PyYAML in stdlib-only CI leg")
           '
-      - run: python3 kempt.py --config model-rules.yaml --root examples --strict
+      - run: python3 kempt.py --config model-rules.yaml --root examples --today 2026-12-16 --strict
       - run: python3 -m unittest discover -v
       - name: Smoke check route.py
         run: |

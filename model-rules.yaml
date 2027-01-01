@@ -13,7 +13,7 @@ active_models:
   gemini: [gemini-4-neon-high]
 
 # Rendered as "- <line>" between the shared-invariants markers.
-# CLAUDE.md, AGENTS.md, and GEMINI.md (when present) must carry this block byte for byte.
+# CLAUDE.md, AGENTS.md, and GEMINI.md (when opted in) must carry this block byte for byte.
 shared_invariants:
   - "Run `make test` before saying a change is done. Paste the summary line."
   - "Never edit a file under `migrations/` that is already applied. Add a new one."
